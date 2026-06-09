@@ -4,22 +4,43 @@ This module provides access to several RL environments that generate data
 on the CPU or GPU.
 """
 
-import atari_py
 import gym
 import os
 
 from torchcule_atari import AtariRom
 
+
+def _find_rom(env_name):
+    """Locate the <game>.bin ROM. The original code used the deprecated atari_py; this looks
+    through CULE_ROM_DIR, then atari_py (if still installed), then any AutoROM / ale_py roms
+    directory already present on the system."""
+    game = env_name.split('No')[0].lower()
+    fname = game + '.bin'
+    candidates = []
+    if os.environ.get('CULE_ROM_DIR'):
+        candidates.append(os.path.join(os.environ['CULE_ROM_DIR'], fname))
+    try:
+        import atari_py
+        candidates.append(atari_py.get_game_path(game))
+    except Exception:
+        pass
+    for pkg in ('AutoROM', 'ale_py'):
+        try:
+            mod = __import__(pkg)
+            candidates.append(os.path.join(os.path.dirname(mod.__file__), 'roms', fname))
+        except Exception:
+            pass
+    for c in candidates:
+        if c and os.path.exists(c):
+            return c
+    raise IOError('ROM for %s (%s) not found. Set CULE_ROM_DIR to a directory containing %s. '
+                  'Searched: %s' % (env_name, game, fname, candidates))
+
+
 class Rom(AtariRom):
 
     def __init__(self, env_name):
-        ### TODO improve method to get base game name ###
-        game_path = atari_py.get_game_path(env_name.split('No')[0].lower())
-        if not os.path.exists(game_path):
-            raise IOError('Requested environment (%s) does not exist '
-                          'in valid list of environments:\n%s' \
-                          % (env_name, ', '.join(sorted(atari_py.list_games()))))
-        super(Rom, self).__init__(game_path)
+        super(Rom, self).__init__(_find_rom(env_name))
 
     def __repr__(self):
         return 'Name       : {}\n'\
