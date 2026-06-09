@@ -4,7 +4,10 @@ This module provides access to several RL environments that generate data
 on the CPU or GPU.
 """
 
-import atari_py
+try:
+    import atari_py
+except Exception:
+    atari_py = None
 import math
 import numpy as np
 import os

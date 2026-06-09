@@ -181,3 +181,65 @@ Copyright (c) 2017-2019, NVIDIA CORPORATION.  All rights reserved.
   STRICT LIABILITY, OR TOR (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+---
+
+## Building on a modern toolchain (torch 2.x / CUDA 12.x / gcc ≥11 / Python ≥3.11)
+
+Upstream CuLE (2019) targets PyTorch 1.x / CUDA 9–10 / Python 3.6–3.7 and **does not compile** on
+current toolchains. Branch `build-on-modern-cuda` fixes that. Verified on torch 2.11 + CUDA 12.8 +
+gcc 11 + Python 3.11 (RTX A4000): emulates real Atari ROMs on the GPU at ~24k env-steps/s at 4096
+envs, with observations delivered as on-device `uint8` tensors (no host copy).
+
+### Quick build
+
+```bash
+git clone --recursive https://github.com/davidquarel/cule
+cd cule
+git checkout build-on-modern-cuda
+# needs a CUDA toolkit with nvcc (e.g. /usr/local/cuda-12.8) and your torch venv active
+CUDA_HOME=/usr/local/cuda bash build_modern.sh
+```
+
+`build_modern.sh` initialises submodules, applies the agency patch, swaps pybind11, and runs
+`pip install . --no-build-isolation`. To build for a non-Ampere GPU, set `CULE_SM` (e.g.
+`CULE_SM=89` for Ada) before running.
+
+### ROMs
+
+ROMs are **not** included. Point CuLE at a directory of `<game>.bin` files via `CULE_ROM_DIR`
+(e.g. obtain them with [`AutoROM`](https://github.com/Farama-Foundation/AutoROM)):
+
+```bash
+CULE_ROM_DIR=/path/to/roms python -c "import torch; from torchcule.atari import Env; \
+  print(Env('PongNoFrameskip-v4', 8, color_mode='gray', device=torch.device('cuda:0'), rescale=True))"
+```
+
+### Patch notes — what was changed and why
+
+1. **`setup.py` — GPU arch flags + C++ standard.** `-gencode` was derived from
+   `torch.cuda.get_arch_list()`, which on torch 2.x returns 3-digit arches (`sm_100`/`sm_120`,
+   Blackwell) that the old `arch[-2]+'0'` trick mangled into invalid `sm_00`/`sm_20`, so `nvcc`
+   refused them. Now pinned to a single arch (default `sm_86`, override with `CULE_SM`). Also forces
+   `-std=c++14`, since the `agency` submodule predates C++17's stricter template rules.
+
+2. **`agency` (`patches/agency_modern_toolchain.patch`) — two template fixes for modern libstdc++.**
+   (a) `std::tuple_size<T>` is now a *hard* incomplete-type error for non-tuple `T`; the
+   `arithmetic_tuple_facade` operator/`copy` `enable_if` guards compared `tuple_size<...>` during
+   overload *probing* where the rhs can deduce to a scalar, so they hard-errored instead of failing
+   softly. Fixed with a SFINAE-safe `tuple_size` helper (completeness via `sizeof`, never touching
+   `::value` on an incomplete type). (b) `agency` only defined `scalar * point`, so the
+   `has_operator_multiplies<point, scalar>` probe (used in executor/shape trait detection) had no
+   candidate and hard-failed; added the symmetric `point * scalar` operator.
+
+3. **`pybind11` — bumped 2018 bundle → v2.13.6.** The old version accesses `PyFrameObject` fields
+   that became opaque in Python 3.11, so its `cast.h` won't compile. (Done by `build_modern.sh`,
+   which re-clones the submodule at the new tag.)
+
+4. **`torchcule/atari/rom.py` — drop the dead `atari_py` dependency.** `atari_py` is unmaintained
+   and unbuildable on modern Python; it was only used to locate ROM `.bin` files. ROMs are now found
+   via `CULE_ROM_DIR`, then `atari_py` (if still present), then any installed `AutoROM` / `ale_py`
+   `roms/` directory.
+
+5. **`torchcule/atari/env.py` — make the leftover `import atari_py` optional** (it was unused but
+   still hard-failed the import).
